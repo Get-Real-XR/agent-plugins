@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Lifecycle of jj workspaces that agents add by hand (`jj workspace add`),
-# which Claude Code's WorktreeRemove never sees. Without it, finished
-# workspaces pile up, each with its own build output.
+# Lifecycle of jj workspaces created by hooks or by hand.
 #
+#   record ID PATH WorktreeCreate: remember the workspace returned to Claude.
 #   track          PostToolUse(Bash): remember workspaces this session adds.
 #   session-end    SessionEnd: remove this session's idle workspaces.
 #   sweep REPO [--apply] [--forgotten]
@@ -44,7 +43,10 @@ recorded_idle() {
 
 # The same after snapshotting the workspace, so recent edits count.
 idle() {
-  (cd "$1" && jjq status >/dev/null 2>&1) && recorded_idle "$1"
+  local warnings
+  # jj can exit successfully after refusing to snapshot oversized files.
+  warnings=$(cd "$1" && jjq status 2>&1 >/dev/null) &&
+    [ -z "$warnings" ] && recorded_idle "$1"
 }
 
 # Whether a jj command changed the workspace's working copy in the last day.
@@ -78,12 +80,34 @@ in_use() {
   return 1
 }
 
-# Forgets the workspace at $1 if jj still lists it, then deletes its folder.
+# Only retire a registered workspace. WorktreeRemove may already have run,
+# and a directory at the same path may no longer belong to this session.
 remove() {
-  if registered "$1"; then
-    (cd "$1" && jjq workspace forget >/dev/null 2>&1) || return 1
-  fi
-  rm -rf "$1"
+  registered "$1" || return 1
+  case "$(uname -s)" in
+    Darwin) command -v trash >/dev/null || return 1 ;;
+    Linux) command -v gio >/dev/null || command -v trash-put >/dev/null || return 1 ;;
+    *) return 1 ;;
+  esac
+  (cd "$1" && jjq --ignore-working-copy workspace forget >/dev/null 2>&1) || return 1
+  trash_folder "$1"
+}
+
+trash_folder() {
+  case "$(uname -s)" in
+    Darwin) trash --stopOnError "$1" ;;
+    Linux) gio trash -- "$1" || trash-put "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+record() {
+  local session=$1 root
+  case "$session" in "" | . | .. | */*) return 1 ;; esac
+  root=$(canonical "$2") || return 1
+  [ -f "$root/.jj/repo" ] || return 1
+  mkdir -p "$state_dir" || return 1
+  grep -qxF "$root" "$state_dir/$session" 2>/dev/null || printf '%s\n' "$root" >>"$state_dir/$session"
 }
 
 track() {
@@ -94,7 +118,6 @@ track() {
   cwd=$(jq -r '.cwd // ""' <<<"$input")
   command=$(jq -r '.tool_input.command // ""' <<<"$input")
   [ -n "$session" ] || return 0
-  mkdir -p "$state_dir"
   # Any word of the command that names a workspace root created in the last
   # ten minutes; without one, any such workspace of the repo at cwd.
   # Split the command into words without expanding globs in it.
@@ -119,7 +142,7 @@ track() {
     done < <(cd "$cwd" 2>/dev/null && jjq --ignore-working-copy workspace list -T 'root ++ "\n"' 2>/dev/null)
   fi
   for root in ${found[@]+"${found[@]}"}; do
-    grep -qxF "$root" "$state_dir/$session" 2>/dev/null || printf '%s\n' "$root" >>"$state_dir/$session"
+    record "$session" "$root"
   done
 }
 
@@ -139,7 +162,7 @@ cleanup_session() {
   : >"$file.keep"
   while IFS= read -r root; do
     [ -d "$root" ] || continue
-    if ! registered "$root" || { idle "$root" && ! in_use "$root" "$session"; }; then
+    if registered "$root" && ! in_use "$root" "$session" && idle "$root"; then
       remove "$root" || printf '%s\n' "$root" >>"$file.keep"
     else
       printf '%s\n' "$root" >>"$file.keep"
@@ -191,7 +214,7 @@ sweep() {
       case "$listed" in *"$folder"$'\n'*) continue ;; esac
       [ "$(cd "$folder/.jj" && canonical "$(cat repo)")" = "$store" ] || continue
       if $apply && $forgotten && ! in_use "$folder"; then
-        rm -rf "$folder" && echo "removed    $folder (forgotten)"
+        trash_folder "$folder" && echo "removed    $folder (forgotten)"
       else
         echo "forgotten  $folder ($(du -sh "$folder" 2>/dev/null | cut -f1); edits since it was forgotten are not recorded)"
       fi
@@ -200,6 +223,7 @@ sweep() {
 }
 
 case "${1:-}" in
+  record) record "$2" "$3" ;;
   track) track ;;
   session-end) session_end ;;
   cleanup-session) cleanup_session "$2" ;;

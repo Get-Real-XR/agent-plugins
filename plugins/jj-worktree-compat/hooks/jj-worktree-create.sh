@@ -2,15 +2,11 @@
 set -euo pipefail
 
 # WorktreeCreate hook for jj workspaces.
-# Input:  JSON on stdin with { name, cwd, ... }
+# Input:  JSON on stdin with { name, cwd, session_id, ... }
 # Output: absolute path to the created workspace directory on stdout.
 #
 # Claude Code uses the path printed on stdout as the worktree-isolated agent's
-# working directory. If this hook exits non-zero or prints no path, Claude Code
-# falls back to the *caller's* cwd — so the agent silently lands in the shared
-# checkout instead of an isolated worktree. Correctness therefore hinges on two
-# rules: (1) print the path ONLY once the workspace genuinely exists, and
-# (2) recover from transient failures instead of giving up.
+# working directory. Return a valid path even if lifecycle bookkeeping fails.
 
 input=$(cat)
 name=$(echo "$input" | jq -r '.name')
@@ -42,6 +38,18 @@ esac
 dest="$worktree_base/$name"
 mkdir -p "$worktree_base"
 
+# WorktreeRemove is not guaranteed to run. Record the exact workspace for
+# SessionEnd without relying on the PostToolUse command parser.
+report_workspace() {
+  local session
+  session=$(jq -r '.session_id // ""' <<<"$input")
+  if [ -n "$session" ]; then
+    "$(dirname "$0")/workspace-lifecycle.sh" record "$session" "$dest" ||
+      echo "warning: failed to track workspace '$dest' for session cleanup" >&2
+  fi
+  printf '%s\n' "$dest"
+}
+
 # Create the workspace, retrying transient failures. We deliberately do NOT take
 # a global lock. Serializing every create makes cumulative working-copy checkout
 # time grow with the number of concurrently spawned agents; in a large repo the
@@ -64,7 +72,7 @@ for attempt in 1 2 3 4 5; do
   if (cd "$repo_root" && jj workspace list 2>/dev/null) | grep -q "^${name}: "; then
     if [ -d "$dest/.jj" ]; then
       # Registered AND present on disk: hand back the path (idempotent retry).
-      echo "$dest"
+      report_workspace
       exit 0
     fi
     echo "error: workspace '$name' is registered with jj but its directory is missing" >&2
@@ -79,12 +87,12 @@ for attempt in 1 2 3 4 5; do
     # Validate before committing to the path: print it only if the workspace
     # actually materialised on disk.
     if [ -d "$dest/.jj" ]; then
-      echo "$dest"
+      report_workspace
       exit 0
     fi
   fi
 
-  sleep 0.2
+  if [ "$attempt" -lt 5 ]; then sleep 0.2; fi
 done
 
 echo "error: failed to create jj workspace '$name' after 5 attempts" >&2

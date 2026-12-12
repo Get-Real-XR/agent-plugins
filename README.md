@@ -76,7 +76,15 @@ Creates a jj workspace sharing the same parents as your current working copy; cl
 
 Workspaces go under `.claude/worktrees/` by default. Set `JJ_WORKTREE_COMPAT_DIR` (for example in the `env` block of Claude Code's settings) to put them elsewhere; an absolute path gets a subfolder per repo, and a relative path is taken from the default workspace's root, even when the caller is in an added workspace. A folder outside the project also belongs in `permissions.additionalDirectories`, or Claude Code refuses to `cd` into it.
 
-Workspaces that agents add by hand with `jj workspace add` are cleaned up too. The plugin remembers the workspaces a session adds, and when the session ends it forgets and deletes the idle ones: after a snapshot, their working-copy change is empty and undescribed, so everything done there is in commits. A workspace stays while it has work in progress, or while another Claude or Codex session (by its transcript's `cwd` in the last hour) or a process works in it. The cleanup runs detached, since Claude Code may cancel `SessionEnd` hooks as it exits. `plugins/jj-worktree-compat/tests/lifecycle.sh` checks this.
+The plugin tracks workspaces that a session creates through `WorktreeCreate` or
+`jj workspace add`. If Claude Code skips `WorktreeRemove`, a detached
+`SessionEnd` hook still checks those workspaces. It skips workspaces in use
+by a process or a recent Claude or Codex session. It also keeps workspaces
+with snapshot warnings, pending changes or a working-copy description.
+
+Session cleanup and sweeps forget idle workspaces in jj and move the folders
+to Trash. This requires `trash` on macOS or `gio` or `trash-put` on Linux.
+If a move fails, the folder stays on disk.
 
 For workspaces that piled up before, run a sweep:
 
@@ -84,7 +92,11 @@ For workspaces that piled up before, run a sweep:
 bash ~/.claude/plugins/marketplaces/agent-plugins/plugins/jj-worktree-compat/hooks/workspace-lifecycle.sh sweep <repo>
 ```
 
-It lists each workspace as `recent` (a jj command changed it in the last day), `in use`, `has work` or `idle`, plus folders of workspaces jj has forgotten. `--apply` removes the idle ones, snapshotting each first; `--apply --forgotten` also deletes the forgotten folders, whose edits since they were forgotten are not recorded.
+The sweep reports each workspace as `recent` (a jj command changed it in the
+last day), `in use`, `has work` or `idle`. It also lists folders that jj has
+forgotten. Use `--apply` to snapshot and retire idle workspaces. Inspect
+forgotten folders before adding `--forgotten` to move them to Trash. jj
+cannot snapshot edits in those folders.
 
 Claude Code refuses a worktree that git resolves to an enclosing checkout. Since jj 0.46, a workspace added in a colocated repo is also a Git worktree with its own `.git`, so `EnterWorktree` and isolated subagents work wherever the workspaces live, and git, `gh` and Claude Code's git features work inside them. Removal then deletes the Git worktree too, using `jj workspace remove`. With older jj, a workspace nested in a colocated repo, or anywhere under a git-managed home directory, has no `.git` of its own, so Claude Code refuses it; put workspaces elsewhere with `JJ_WORKTREE_COMPAT_DIR`, or create them with `jj workspace add` and `cd` into them. `plugins/jj-worktree-compat/tests/remove.sh` checks removal.
 

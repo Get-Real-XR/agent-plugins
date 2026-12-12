@@ -9,7 +9,7 @@ script="$(cd "$(dirname "$0")/.." && pwd)/hooks/workspace-lifecycle.sh"
 t=$(mktemp -d)
 t=$(cd "$t" && pwd -P)
 trap 'rm -rf "$t"' EXIT
-export HOME="$t/home" XDG_STATE_HOME="$t/state" JJ_CONFIG="$t/config.toml"
+export HOME="$t/home" XDG_STATE_HOME="$t/state" XDG_DATA_HOME="$t/data" JJ_CONFIG="$t/config.toml"
 mkdir -p "$HOME/.claude/projects/p"
 printf 'user.name = "probe"\nuser.email = "probe@example.com"\n' >"$JJ_CONFIG"
 fail() { echo "FAIL: $*"; exit 1; }
@@ -18,6 +18,28 @@ repo="$t/repo"
 jj git init "$repo" >/dev/null 2>&1
 ws="$HOME/workspaces/repo"
 mkdir -p "$ws"
+
+# WorktreeCreate can be the only notification before SessionEnd. A retry
+# must return exactly the same path without adding a second record.
+create="$(dirname "$script")/jj-worktree-create.sh"
+export JJ_WORKTREE_COMPAT_DIR="$HOME/workspaces"
+create_input=$(jq -nc --arg cwd "$repo" '{session_id: "hook-session", name: "hook-idle", cwd: $cwd}')
+dest=$("$create" <<<"$create_input")
+[ "$dest" = "$ws/hook-idle" ] || fail "unexpected hook stdout: $dest"
+[ "$("$create" <<<"$create_input")" = "$dest" ] || fail "create retry changed the path"
+state="$XDG_STATE_HOME/jj-worktree-compat/sessions/hook-session"
+[ -f "$state" ] && [ "$(cat "$state")" = "$dest" ] || fail "expected one hook-created workspace"
+busy=$("$create" <<<"${create_input/hook-idle/hook-busy}")
+printf 'unsaved\n' >"$busy/edit"
+large=$("$create" <<<"${create_input/hook-idle/hook-large}")
+dd if=/dev/zero of="$large/unsaved" bs=1048576 count=2 2>/dev/null
+"$script" cleanup-session hook-session
+[ ! -e "$dest" ] || fail "the idle hook-created workspace leaked"
+[ -f "$busy/edit" ] || fail "hook-created edits were lost"
+grep -qxF "$busy" "$state" || fail "edited workspace lost its record"
+[ -f "$large/unsaved" ] || fail "a rejected snapshot was removed"
+grep -qxF "$large" "$state" || fail "rejected snapshot lost its record"
+echo "ok: session cleanup covers WorktreeCreate, preserves edits and handles retries"
 
 # An agent adds workspaces; the PostToolUse hook sees each command.
 add() { # name, command as the agent wrote it
@@ -47,7 +69,7 @@ occupant=$!
 
 "$script" cleanup-session s1
 [ ! -e "$ws/idle" ] || fail "the idle workspace was kept"
-[ ! -e "$ws/gone" ] || fail "the forgotten folder was kept"
+[ -d "$ws/gone" ] || fail "the forgotten folder was removed without explicit permission"
 [ ! -e "$ws/visited" ] || fail "a workspace another session only visited earlier was kept"
 [ -d "$ws/busy" ] || fail "the workspace with work was removed"
 [ -d "$ws/shared" ] || fail "the workspace another session uses was removed"
@@ -56,7 +78,7 @@ occupant=$!
 kill "$occupant"; wait "$occupant" 2>/dev/null || true
 (cd "$repo" && jj workspace list -T 'name ++ "\n"') | grep -qx idle && fail "idle is still listed"
 grep -qx "$ws/busy" "$XDG_STATE_HOME/jj-worktree-compat/sessions/s1" || fail "busy is no longer tracked"
-echo "ok: session end removed the idle, visited and forgotten workspaces, kept busy, shared, occupied and other"
+echo "ok: session end removed idle and visited, kept forgotten, busy, shared, occupied and other"
 
 # A sweep: everything was just used, so nothing is old enough.
 out=$("$script" sweep "$repo")
