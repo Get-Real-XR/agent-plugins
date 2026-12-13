@@ -106,8 +106,32 @@ record() {
   case "$session" in "" | . | .. | */*) return 1 ;; esac
   root=$(canonical "$2") || return 1
   [ -f "$root/.jj/repo" ] || return 1
+  # Keep ownership inside this workspace so a new directory at the same
+  # path cannot inherit an earlier session's cleanup request.
+  local owner="$root/.jj/compat-session"
+  (set -C; printf '%s\n' "$session" >"$owner") 2>/dev/null ||
+    [ "$(cat "$owner" 2>/dev/null)" = "$session" ] || return 1
   mkdir -p "$state_dir" || return 1
   grep -qxF "$root" "$state_dir/$session" 2>/dev/null || printf '%s\n' "$root" >>"$state_dir/$session"
+}
+
+owned() {
+  [ -n "$2" ] && [ "$(cat "$1/.jj/compat-session" 2>/dev/null)" = "$2" ]
+}
+
+retire() {
+  owned "$1" "$2" && registered "$1" && ! in_use "$1" "$2" &&
+    idle "$1" && owned "$1" "$2" && remove "$1"
+}
+
+remove_hook() {
+  local input root session
+  input=$(cat)
+  root=$(jq -er '.worktree_path | select(length > 0)' <<<"$input") || return 1
+  session=$(jq -r '.session_id // ""' <<<"$input") || return 1
+  [ -d "$root" ] || return 0
+  root=$(canonical "$root") || return 1
+  retire "$root" "$session" || echo "Keeping workspace for inspection: $root" >&2
 }
 
 track() {
@@ -119,7 +143,7 @@ track() {
   command=$(jq -r '.tool_input.command // ""' <<<"$input")
   [ -n "$session" ] || return 0
   # Any word of the command that names a workspace root created in the last
-  # ten minutes; without one, any such workspace of the repo at cwd.
+  # ten minutes. Never infer ownership from other recent workspaces.
   # Split the command into words without expanding globs in it.
   local found=()
   set -f
@@ -135,12 +159,6 @@ track() {
       found+=("$(canonical "$path")")
   done
   set +f
-  if [ ${#found[@]} -eq 0 ] && [ -n "$cwd" ]; then
-    while IFS= read -r root; do
-      [ -n "$root" ] && [ -f "$root/.jj/repo" ] &&
-        [ -n "$(find "$root/.jj/repo" -mmin -2 2>/dev/null)" ] && found+=("$(canonical "$root")")
-    done < <(cd "$cwd" 2>/dev/null && jjq --ignore-working-copy workspace list -T 'root ++ "\n"' 2>/dev/null)
-  fi
   for root in ${found[@]+"${found[@]}"}; do
     record "$session" "$root"
   done
@@ -158,15 +176,13 @@ session_end() {
 
 cleanup_session() {
   local session=$1 file="$state_dir/$1" root
+  case "$session" in "" | . | .. | */*) return 1 ;; esac
   [ -f "$file" ] || return 0
   : >"$file.keep"
   while IFS= read -r root; do
     [ -d "$root" ] || continue
-    if registered "$root" && ! in_use "$root" "$session" && idle "$root"; then
-      remove "$root" || printf '%s\n' "$root" >>"$file.keep"
-    else
-      printf '%s\n' "$root" >>"$file.keep"
-    fi
+    owned "$root" "$session" || continue
+    retire "$root" "$session" || printf '%s\n' "$root" >>"$file.keep"
   done <"$file"
   # Workspaces with work in progress stay tracked, in case the session resumes.
   if [ -s "$file.keep" ]; then mv "$file.keep" "$file"; else rm -f "$file" "$file.keep"; fi
@@ -223,6 +239,7 @@ sweep() {
 }
 
 case "${1:-}" in
+  remove-hook) remove_hook ;;
   record) record "$2" "$3" ;;
   track) track ;;
   session-end) session_end ;;

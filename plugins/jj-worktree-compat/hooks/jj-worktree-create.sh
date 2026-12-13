@@ -72,6 +72,11 @@ for attempt in 1 2 3 4 5; do
   if (cd "$repo_root" && jj workspace list 2>/dev/null) | grep -q "^${name}: "; then
     if [ -d "$dest/.jj" ]; then
       # Registered AND present on disk: hand back the path (idempotent retry).
+      if [ ! -s "$dest/.jj/compat-session" ] ||
+        [ "$(cat "$dest/.jj/compat-session")" != "$(jq -r '.session_id // ""' <<<"$input")" ]; then
+        echo "error: cannot verify ownership of workspace '$name'" >&2
+        exit 1
+      fi
       report_workspace
       exit 0
     fi
@@ -79,9 +84,11 @@ for attempt in 1 2 3 4 5; do
     exit 1
   fi
 
-  # A leftover directory with no jj registration is a stale remnant; clear it so
-  # `jj workspace add` (which refuses a non-empty destination) can proceed.
-  [ -e "$dest" ] && rm -rf "$dest"
+  # A previous move to Trash may have failed after jj forgot the workspace.
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    echo "error: preserving unexpected workspace destination '$dest'" >&2
+    exit 1
+  fi
 
   if err=$(add_workspace); then
     # Validate before committing to the path: print it only if the workspace

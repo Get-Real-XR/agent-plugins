@@ -72,7 +72,9 @@ Routes Claude Code worktree isolation through jj workspaces.
 | **Install** | `claude plugin install jj-worktree-compat@agent-plugins` |
 | **Requires** | jj; 0.46 or later for workspaces nested in colocated repos |
 
-Creates a jj workspace sharing the same parents as your current working copy; cleans up automatically on removal, after snapshotting it so no edit is lost. Drop-in replacement for Claude Code's built-in git worktrees. Like a git worktree made from `HEAD`, the new workspace does not contain your in-progress change; building it on top of that change instead would freeze the change for you wherever other workspaces' working copies are immutable (`working_copies()` in `immutable_heads()`). `plugins/jj-worktree-compat/tests/create-keeps-caller-mutable.sh` checks this.
+Claude Code creates a jj workspace with the same parents as your working copy.
+Your pending edits stay in your checkout, and you can keep changing them.
+See `plugins/jj-worktree-compat/tests/create-keeps-caller-mutable.sh`.
 
 Workspaces go under `.claude/worktrees/` by default. Set `JJ_WORKTREE_COMPAT_DIR` (for example in the `env` block of Claude Code's settings) to put them elsewhere; an absolute path gets a subfolder per repo, and a relative path is taken from the default workspace's root, even when the caller is in an added workspace. A folder outside the project also belongs in `permissions.additionalDirectories`, or Claude Code refuses to `cd` into it.
 
@@ -98,7 +100,14 @@ forgotten. Use `--apply` to snapshot and retire idle workspaces. Inspect
 forgotten folders before adding `--forgotten` to move them to Trash. jj
 cannot snapshot edits in those folders.
 
-Claude Code refuses a worktree that git resolves to an enclosing checkout. Since jj 0.46, a workspace added in a colocated repo is also a Git worktree with its own `.git`, so `EnterWorktree` and isolated subagents work wherever the workspaces live, and git, `gh` and Claude Code's git features work inside them. Removal then deletes the Git worktree too, using `jj workspace remove`. With older jj, a workspace nested in a colocated repo, or anywhere under a git-managed home directory, has no `.git` of its own, so Claude Code refuses it; put workspaces elsewhere with `JJ_WORKTREE_COMPAT_DIR`, or create them with `jj workspace add` and `cd` into them. `plugins/jj-worktree-compat/tests/remove.sh` checks removal.
+Claude Code checks that Git recognizes the new worktree. Use jj 0.46 or
+later in colocated repositories. On older versions, choose a directory
+outside Git checkouts with `JJ_WORKTREE_COMPAT_DIR`.
+
+Both removal hooks verify the session ID in the workspace before cleanup.
+A missing directory leaves its registration for manual review. A failed
+move to Trash blocks creation at the same path until you inspect the folder.
+See `plugins/jj-worktree-compat/tests/remove.sh`.
 
 ### jj-workspace-guard
 
