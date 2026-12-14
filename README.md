@@ -53,7 +53,7 @@ Every description the agent writes follows the `type[scope][!]: description` str
 
 ### jj-tutor
 
-Teaches you jj at your own pace.
+Explains jj in the context of your current work.
 
 | | |
 |---|---|
@@ -61,7 +61,10 @@ Teaches you jj at your own pace.
 | **Skill** | agent context (loaded automatically) |
 | **Requires** | jj |
 
-Asks your VCS experience level on first use (five tiers, from "brand new to the terminal" through "pre-existing jj user"), then adapts explanation depth, Git comparisons, confirmation thresholds, and vocabulary introduction to match. Tracks per-command and per-concept familiarity across sessions and backs off as you demonstrate comfort.
+Start with your task. The tutor skips onboarding and stays quiet during
+routine work. When a choice or surprising result needs explanation, it
+uses the changes and bookmarks in your repository. Ask for a walkthrough
+when you want more detail. See the [evaluation scenarios](plugins/jj-tutor/EVALUATION.md).
 
 ### jj-worktree-compat
 
@@ -137,7 +140,7 @@ The same file can run active-descriptions' push check, which refuses a `jj git p
 
 - **active-descriptions** flags out-of-date descriptions as agents work and refuses to push them, using **conventional-commits** for formatting. `/describe` ties them together.
 - **jj-worktree-compat** handles workspace lifecycle independently: isolation through jj workspaces, and removing idle ones when their session ends.
-- **jj-tutor** adapts to your level regardless of what else is installed — no coupling to the other plugins.
+- **jj-tutor** explains jj independently of the other plugins. Your project sets the coding and review practices.
 
 ## Prerequisites
 

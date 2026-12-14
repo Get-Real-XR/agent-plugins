@@ -1,6 +1,6 @@
 {
   "name": "jj-tutor",
-  "version": "0.1.1",
-  "description": "Adaptive jj VCS co-pilot that teaches Jujutsu progressively based on the user's experience level",
+  "version": "0.2.0",
+  "description": "Learn Jujutsu in context when a repository decision or an unexpected result needs explanation.",
   "author": { "name": "henry-merrilees" }
 }

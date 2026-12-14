@@ -20,7 +20,7 @@
     {
       "name": "jj-tutor",
       "source": "./plugins/jj-tutor",
-      "description": "Adaptive jj VCS co-pilot that teaches Jujutsu progressively based on the user's experience level. No dependencies."
+      "description": "Learn Jujutsu in context when a repository decision or an unexpected result needs explanation."
     },
     {
       "name": "jj-workspace-guard",
