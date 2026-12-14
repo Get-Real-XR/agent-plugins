@@ -1,274 +1,168 @@
-# Jujutsu (jj) Cheatsheet
+# Jujutsu reference
 
-## Mental Model
+Use this guide in an existing jj repository. Examples use Nushell and
+jj 0.47.1. Check `jj --version` and `jj help COMMAND` on other versions.
+Replace uppercase placeholders with the names or IDs from your repository.
 
-- **Change vs. Commit.** A Change is a logical unit of work that persists
-  across rewrites (stable letter-based **change ID**). A Commit is a specific
-  snapshot (mutable hex **commit ID**). One Change can have many Commits as it
-  evolves. This is jj's conceptual hinge — understand it early.
-- **Working copy is auto-snapshotted.** No staging area, no "dirty" state.
-  Every command boundary captures the working copy as a commit. New files are
-  tracked by default (controlled by `.gitignore` and `snapshot.auto-track`).
-- **Automatic descendant rebasing.** Editing an earlier change automatically
-  rebases all descendants. Mutations are repository-wide by default.
-- **Bookmarks auto-follow rewrites.** Unlike Git refs, bookmarks move with
-  their commits through rebases and rewrites.
-- **Conflicts are data, not errors.** You can commit conflicted files and
-  resolve later. Conflicts are narrowly scoped to the specific diff that
-  changed.
-- **Divergent changes.** When one change ID points to multiple visible commits
-  (e.g., from concurrent edits), jj marks them as divergent (`??` in logs).
-  Resolve by abandoning duplicates or merging.
-- **Operations are logged and undoable.** Every command is an operation in a
-  DAG with full repo state snapshots; `jj op log` lists them. The log is shared
-  by every workspace of the repo, so `jj undo` and `jj op restore` roll back
-  whatever ran last anywhere, including another agent's work. Where others
-  work, undo only your own operation with `jj op revert OP`.
+## Locate the work
 
-## First-Time Setup
+A change ID follows a logical change through rewrites. A commit ID names
+one exact version. A bookmark names a commit and normally follows a rewrite
+of that commit. Creating a child leaves the bookmark where it was.
 
-```bash
-jj config set --user user.name "Your Name"
-jj config set --user user.email "you@example.com"
-jj config set --user ui.editor "your-editor"      # vim, code --wait, etc.
+`@` names the current workspace's working-copy commit. Most commands first
+record edits to tracked files and new files eligible for tracking. For
+a prompt or a passive query, add `--ignore-working-copy`. The result can
+lag behind edits on disk.
+
+| Question | Command |
+|---|---|
+| Where am I? | `jj status` and `jj workspace list` |
+| Which changes lead here? | `jj log --revisions 'trunk()..@'` |
+| What does one change do? | `jj show REV` |
+| What differs between two trees? | `jj diff --from BASE --to TIP` |
+| How has this change evolved? | `jj evolog --revisions REV` |
+| What did an operation change? | `jj op log`, then `jj op show OP` |
+| Who last changed these lines? | `jj file annotate PATH` |
+| Where did this text occur? | `jj file search --revision REV --skip-binary --pattern TEXT` |
+
+## Work with changes
+
+Before editing earlier work, inspect `jj log --revisions 'REV:: & working_copies()'`.
+Rewriting an ancestor normally rebases its descendants, which can affect
+other workspaces. A rebase can record a conflict for later resolution.
+
+| Intent | Command |
+|---|---|
+| Describe the current change in place | `jj describe --message 'MESSAGE'` |
+| Start a new change on one or more parents | `jj new REV` or `jj new LEFT RIGHT` |
+| Edit an existing change | `jj edit REV` |
+| Edit one file in an earlier revision | `jj file edit --revision REV PATH` |
+| Delete a file there and propagate the deletion | `jj file delete --revision REV PATH` |
+| Copy a file into the working copy | `jj restore --from REV PATH` |
+| Split interactively or by fileset | `jj split` or `jj split --message 'MESSAGE' 'glob:"**/*.rs"'` |
+| Fold the working copy into its parent | `jj squash --into '@-'` |
+| Distribute edits to ancestors by line history | `jj absorb` |
+| Copy a change with a new identity | `jj duplicate REV` |
+| Move one revision | `jj rebase --revision REV --onto DEST` |
+| Move a revision with its descendants | `jj rebase --source REV --onto DEST` |
+| Move the whole branch relative to a destination | `jj rebase --branch REV --onto DEST` |
+| Rearrange changes interactively | `jj arrange` |
+| Run a check across revisions without amending them | `jj run --ignore-changes --revisions 'BASE..TIP' -- COMMAND` |
+| Find a regression | `jj bisect run --range 'GOOD..BAD' -- COMMAND` |
+
+`jj run` normally amends each revision with the command's edits.
+`--ignore-changes` prevents those amendments. The command can still have
+external effects. Bisection changes the working copy, so record the
+starting commit ID first.
+
+## Preview the first push
+
+Suppose the working copy contains the finished edit and `origin` is the
+intended remote. This example previews a new bookmark called `feature`.
+
+```nushell
+jj commit --message 'feat: add a note'
+jj bookmark set feature --revision '@-'
+jj git push --remote origin --bookmark feature --dry-run
 ```
 
-## Core Commands
+Here `jj commit` creates a new empty working copy. Its parent `@-` contains
+the edit. If you used `jj describe` instead, the edit would still be at
+`@`. Check the target with `jj show feature` before publishing. A push
+includes the target and its missing ancestors. Later descendants stay
+local. Follow the project's approval rules before omitting `--dry-run`.
 
-| Action                          | jj command                                          | git equivalent              |
-|---------------------------------|-----------------------------------------------------|-----------------------------|
-| Show working copy status        | `jj status`                                         | `git status`                |
-| Show log                        | `jj log`                                            | `git log --graph`           |
-| Show diff                       | `jj diff`                                           | `git diff`                  |
-| Show change contents            | `jj show REV`                                       | `git show`                  |
-| Create new empty change         | `jj new`                                            | (no equivalent)             |
-| Move to next change             | `jj next`                                           | (no equivalent)             |
-| Move to previous change         | `jj prev`                                           | (no equivalent)             |
-| Snapshot + describe + new       | `jj commit --message "msg"`                         | `git commit -am "msg"`      |
-| Set description                 | `jj describe --message "msg"`                       | `git commit --amend` (msg)  |
-| Squash into parent              | `jj squash`                                         | `git rebase -i` (squash)    |
-| Absorb hunks into ancestors     | `jj absorb`                                         | (no equivalent)             |
-| Split current change            | `jj split`                                          | `git add -p && git commit`  |
-| Edit an earlier change          | `jj edit CHANGE`                                    | `git rebase -i`             |
-| Duplicate a change              | `jj duplicate REV`                                  | (no equivalent — safe copy) |
-| Rebase single rev               | `jj rebase --revision REV --destination DEST`       | `git rebase`                |
-| Rebase branch                   | `jj rebase --branch REV --destination DEST`         | `git rebase`                |
-| Abandon (discard) a change      | `jj abandon`                                        | (no equivalent)             |
-| Revert a change (inverse commit)| `jj revert --revision REV --onto @`                 | `git revert`                |
-| Restore file from another rev   | `jj restore --from REV path`                        | `git checkout REV -- path`  |
-| Resolve conflicts interactively | `jj resolve`                                        | (manual editing)            |
-| Revert one operation            | `jj op revert OP`                                   | (no equivalent)             |
-| Undo last op, anyone's          | `jj undo` (only when you work alone)                | (no equivalent)             |
-| Return to a prior op state      | `jj op restore OP` (only when you work alone)       | (no equivalent)             |
-| Find bug by bisection           | `jj bisect`                                         | `git bisect`                |
+- Fetch with `jj git fetch --remote origin`. A plain fetch uses configured
+  remotes, falling back to the only remote or to `origin` with several.
+- Use `jj bookmark list --all-remotes` to inspect the last known remote
+  positions. Track a remote bookmark with `jj bookmark track NAME@origin`.
+  Use `jj bookmark untrack NAME@origin` to stop tracking it.
+- Use `jj bookmark set NAME --revision REV` to create or move a bookmark.
+  Use `jj bookmark advance NAME --to REV` to advance an existing one.
+- `jj bookmark forget NAME` drops the local bookmark without requesting
+  remote deletion. `jj bookmark delete NAME` marks a tracked bookmark for
+  deletion on a push that includes it. Preview the exact target.
+- Push selection depends on `git.push` and `revsets.git-push`. A push can
+  target multiple remotes. Name one remote and bookmark for a narrow push.
+  Check the result on each remote separately.
+- In a colocated workspace, jj synchronizes Git refs automatically. Some
+  operations still reset Git's staging area. In a non-colocated workspace,
+  use `jj git export` to update Git's remote-tracking refs after a fetch or push.
 
-## Bookmark Operations
+## Read the graph
 
-```bash
-jj bookmark create NAME                        # create at current change
-jj bookmark create NAME --revision REV         # create at specific revision
-jj bookmark set NAME                           # create or move to current change
-jj bookmark set NAME --revision REV            # create or move to specific revision
-jj bookmark delete NAME                        # delete locally
-jj bookmark list                               # list all bookmarks
-jj bookmark track NAME@origin                  # track a remote bookmark
-jj bookmark untrack NAME@origin                # stop tracking
-```
+Quote expressions containing shell metacharacters. A revset selects commits.
+A fileset selects paths, such as `jj diff '~glob:"**/*.lock"'`.
 
-Key differences from Git:
-- No "current branch" concept — bookmarks are just pointers.
-- Bookmarks auto-follow rewrites (rebase, squash, etc.).
-- Conflicted bookmarks (shown with `??`) can arise from concurrent ops.
-
-## Git Interop
-
-```bash
-jj git clone URL [DIR]                         # clone; colocated (.git + .jj) by default, --no-colocate for jj only
-jj git push                                    # push tracked bookmarks in remote_bookmarks()..@
-jj git push --bookmark NAME                    # push specific bookmark
-jj git push --change CHANGE                    # auto-create push-<id> bookmark and push
-jj git fetch                                   # fetch from all remotes
-jj git import                                  # import git refs (usually automatic)
-jj git export                                  # export jj refs to git
-```
-
-Colocated repos (`.git/` + `.jj/` together) allow using Git and jj
-interchangeably on the same repo. Safe for gradual adoption.
-
-## Revset Syntax
-
-### Symbols and Operators
-
-| Symbol / Operator   | Meaning                                    |
-|---------------------|--------------------------------------------|
-| `@`                 | current working-copy change                |
-| `@-`                | parent of working copy                     |
-| `@--`               | grandparent                                |
-| `x-`                | parent of x                                |
-| `x+`                | children of x                              |
-| `x::y`              | DAG range from x to y (inclusive)          |
-| `::x`               | ancestors of x                             |
-| `x::`               | descendants of x                           |
-| `x..y`              | y's ancestors minus x's ancestors          |
-| `~x`                | negation (complement)                      |
-| `x & y`             | intersection                               |
-| `x \| y`            | union                                      |
-| `x ~ y`             | difference (x but not y)                   |
+| Expression | Meaning |
+|---|---|
+| `@-`, `@+` | Parents and children of the working copy |
+| `::X`, `X::` | Ancestors and descendants, including X |
+| `X::Y` | Commits on paths from X to Y, inclusive |
+| `X..Y` | Ancestors of Y excluding ancestors of X |
+| `X & Y`, `X ~ Y`, `~X` | Intersection, difference, complement |
+| `X \| Y` | Union |
 
 ### Functions
 
-| Function              | Meaning                                          |
-|-----------------------|--------------------------------------------------|
-| `trunk()`             | default remote's primary bookmark (configurable) |
-| `bookmarks()`         | all local bookmarks                              |
-| `remote_bookmarks()`  | all remote bookmarks                             |
-| `heads(x)`            | revs in x with no children in x                  |
-| `roots(x)`            | revs in x with no parents in x                   |
-| `ancestors(x, depth)` | ancestors of x, optionally bounded by depth      |
-| `descendants(x)`      | descendants of x                                 |
-| `parents(x)`          | parents of x                                     |
-| `children(x)`         | children of x                                    |
-| `fork_point(x)`       | common ancestor(s)                               |
-| `description(pat)`    | changes whose whole description matches pat      |
-| `author(pat)`         | changes by author                                |
-| `mine()`              | changes by configured user                       |
-| `empty()`             | changes with no diff                             |
-| `conflict()`          | changes with conflicts                           |
-| `divergent()`         | changes with multiple visible commits            |
-| `immutable()`         | changes protected from modification              |
-| `working_copies()`    | every workspace's working-copy change            |
-| `mutable()`           | changes that can be modified                     |
-| `present(x)`          | x if it exists, empty set otherwise (no error)   |
-| `latest(x, count)`    | most recent N revisions from x                   |
-| `files(fileset)`      | changes modifying files matching fileset          |
+| Example | Selects |
+|---|---|
+| `trunk()` | Configured mainline |
+| `bookmarks()` | Local bookmark targets |
+| `remote_bookmarks(remote="origin")` | Remote bookmark targets at origin |
+| `heads(::@)` | Members with no other descendant in the set |
+| `roots(@::)` | Members with no other ancestor in the set |
+| `ancestors(@, 2)` | Working copy and its parents |
+| `descendants(@)` | Working copy and all descendants |
+| `parents(@)` | Direct parents |
+| `children(@)` | Direct children |
+| `fork_point(@ \| trunk())` | Common ancestors nearest both tips |
+| `description("fix:*")` | Descriptions matching a whole-value glob |
+| `author(substring:"example")` | Authors containing the given text |
+| `mine()` | Changes matching the configured author email |
+| `empty()` | Commits with an empty diff |
+| `conflicts()` | Commits with file conflicts |
+| `divergent()` | Multiple visible versions of a change |
+| `immutable()` | Protected commits |
+| `working_copies()` | All workspace targets |
+| `mutable()` | Commits open to edits |
+| `present(feature)` | The named revision if it exists |
+| `latest(@::, 1)` | Most recent committer timestamp in the set |
+| `files("notes")` | Commits changing the named path |
 
-Pattern syntax: `exact:"..."`, `glob:"..."`, `substring:"..."`, `regex:"..."`.
-A bare pattern is a glob matched against the whole value: `description("fix:")`
-matches only a description that is exactly `fix:`. Use `substring:"fix:"` or
-`"fix:*"` to match part of it.
+## Workspaces and recovery
 
-## Filesets
+Workspaces have separate files and share history, bookmarks and the
+operation log. `jj workspace add --name NAME --revision BASE PATH` starts
+a new change on BASE. Without a revision it uses the current change's
+parents. Use `--colocate` when the added workspace also needs a Git worktree.
 
-Filter files in operations like `jj diff`, `jj split`, `jj log`:
+- Identify the active workspace even when several point to the same commit
+  with `jj workspace list --template 'if(current_workspace, name)'`.
+  Templates can also query history, for example
+  `jj log --no-graph --revisions @ --template 'revset("conflicts()").len()'`.
+- If your workspace is stale, inspect it before `jj workspace update-stale`.
+  Check `jj status` and `jj log --revisions 'divergent() | conflicts()'` afterward.
+- For divergent versions, compare them before using
+  `jj converge --revisions 'change_id(ID)'`. Check the result for file
+  conflicts. Use `jj resolve --tool :editor` to edit conflict markers.
+- To reverse a particular operation, inspect `jj op show OP` before
+  `jj op revert OP`. Check later work and other workspaces. Since 0.46,
+  `jj undo` normally refuses another workspace's operation. Agents can
+  still share a workspace. Neither operation retracts a remote push.
+- `jj revert --revision REV --onto @` creates a new inverse change.
+  `jj abandon REV` removes a change from visible history and normally
+  rebases descendants onto its parents.
+- Before retiring your own workspace, check for active users, ignored
+  files and outstanding edits. Run `jj status` there and verify that the
+  repository retains the work. From another workspace, use
+  `jj --ignore-working-copy workspace forget NAME`. Move the directory to
+  recoverable trash only after verifying its path and contents.
 
-```bash
-jj diff '~Cargo.lock'                          # exclude lock files
-jj split 'glob:"**/*.rs"'                      # split only .rs files
-jj log --stat 'src ~ glob:"**/*_test.rs"'      # src minus test files
-```
+To check this guide from the marketplace root, run
+`uv run --script shared/check_examples.py`. The checks use local repositories
+and preview pushes without publishing.
 
-Operators: `~x` (not), `x ~ y` (difference), `x & y` (and), `x | y` (or).
-
-## GitHub Workflow
-
-```bash
-# Start work
-jj new trunk()                                 # new change from main
-# ... edit files (auto-saved) ...
-jj commit --message "feat: add feature"        # snapshot + describe
-jj bookmark set my-feature                  # create/move bookmark
-jj git push --bookmark my-feature              # push to remote
-
-# Update after review
-jj edit CHANGE                                 # go back to the change
-# ... make edits ...
-jj bookmark set my-feature                    # advance bookmark to current change
-jj git push --bookmark my-feature              # force-push update
-
-# Squash fixup into the right commit
-jj squash                                      # squash into parent
-# or: jj absorb                                # auto-distribute hunks to ancestors
-
-# Rebase in-progress work onto latest trunk
-jj git fetch                                   # fetch team updates
-jj rebase --branch @ --destination trunk()     # rebase current stack onto trunk
-
-# After PR merges upstream
-jj git fetch                                   # fetch updated main
-jj abandon CHANGE                              # discard local copy (it's in trunk now)
-jj bookmark delete my-feature                  # clean up local bookmark
-jj new trunk()                                 # start fresh work
-```
-
-### Landing directly on main
-
-When a change doesn't need a PR, advance `main` and push:
-
-```bash
-jj bookmark set main --revision @-             # advance main to the finished change
-jj git push --bookmark main                    # push just main
-```
-
-### Feature branches via `--change`
-
-`jj git push --change @-` auto-creates a `push-<id>` bookmark — convenient
-for quick PRs but leaves bookmarks you must clean up later:
-
-```bash
-jj bookmark delete push-CHANGEID               # delete locally
-jj git push --bookmark push-CHANGEID           # delete just that one on the remote
-```
-
-Avoid `jj git push --deleted`: it pushes every bookmark deleted locally,
-including deletions made in other workspaces of the repo.
-
-Prefer named bookmarks (`jj bookmark set`) for anything long-lived.
-
-## Workspaces and Parallel Agents
-
-```bash
-jj workspace add PATH --name NAME              # new working copy on the same parents as yours
-jj workspace list                              # each workspace and its working-copy change
-jj workspace update-stale                      # after another workspace rewrote your working copy
-jj workspace forget NAME && rm -rf PATH        # remove one; forget leaves the files on disk
-```
-
-- Each workspace has its own files and working-copy change (`NAME@` in
-  revsets). Commits, bookmarks and the operation log are shared.
-- jj commands run at the same moment in different workspaces are merged
-  automatically ("Concurrent modification detected, resolving
-  automatically"). Two rewrites of the same change at once make it divergent.
-- Setting `"immutable_heads()" = "builtin_immutable_heads() | (working_copies() ~ @)"`
-  stops one workspace from rewriting a change another is built on.
-- Make a megamerge a working copy (`jj new a@ b@`). A merge left on top of
-  other workspaces' busy working copies gets rebased by each of their
-  concurrent operations, and its divergent copies double every time.
-- Never `jj undo` or `jj op restore` while others work in the repo; use
-  `jj op revert OP` on your own operation.
-
-## Official Documentation
-
-Links may change — if any are broken, go to <https://docs.jj-vcs.dev/latest/>
-and navigate from there. When the cheatsheet and docs are insufficient to meet
-the user's need, use web search.
-
-**Getting Started**
-- [Installation and setup](https://docs.jj-vcs.dev/latest/install-and-setup/)
-- [Tutorial and bird's eye view](https://docs.jj-vcs.dev/latest/tutorial/)
-- [Working with GitHub](https://docs.jj-vcs.dev/latest/github/)
-- [FAQ](https://docs.jj-vcs.dev/latest/FAQ/)
-
-**Concepts**
-- [Working copy](https://docs.jj-vcs.dev/latest/working-copy/)
-- [Bookmarks](https://docs.jj-vcs.dev/latest/bookmarks/)
-- [Conflicts](https://docs.jj-vcs.dev/latest/conflicts/)
-- [Operation log](https://docs.jj-vcs.dev/latest/operation-log/)
-- [Glossary](https://docs.jj-vcs.dev/latest/glossary/)
-
-**Guides**
-- [CLI options for specifying revisions](https://docs.jj-vcs.dev/latest/guides/cli-revision-options/)
-- [Divergent changes](https://docs.jj-vcs.dev/latest/guides/divergence/)
-- [Multiple remotes](https://docs.jj-vcs.dev/latest/guides/multiple-remotes/)
-
-**Reference**
-- [CLI reference](https://docs.jj-vcs.dev/latest/cli-reference/)
-- [Settings](https://docs.jj-vcs.dev/latest/config/)
-- [Revset language](https://docs.jj-vcs.dev/latest/revsets/)
-- [Fileset language](https://docs.jj-vcs.dev/latest/filesets/)
-- [Templating language](https://docs.jj-vcs.dev/latest/templates/)
-
-**Git Migration**
-- [Git comparison](https://docs.jj-vcs.dev/latest/git-comparison/)
-- [Git command table](https://docs.jj-vcs.dev/latest/git-command-table/)
-- [Jujutsu for Git experts](https://docs.jj-vcs.dev/latest/git-experts/)
-- [Git compatibility](https://docs.jj-vcs.dev/latest/git-compatibility/)
+See the [versioned reference](https://docs.jj-vcs.dev/v0.47.1/cli-reference/)
+or run `jj help --keyword revsets` for query syntax.
