@@ -37,6 +37,12 @@ Flags out-of-date descriptions without stopping anyone, and refuses to push them
 
 Only workspaces the agent edited files in count (with Edit, Write or NotebookEdit; edits made only through Bash do not), wherever its shell has wandered since: a `/fork` or another session sharing a workspace is not flagged for changes it never touched, an agent whose shell drifts into another agent's workspace is not flagged for that agent's change, and a main session also answers for its subagents' edits. The push check needs no such record, so it also covers Codex (see below). `plugins/active-descriptions/tests/flags.sh` checks these cases. When the agent detects drift, it runs `/describe` — reading the diff and conversation history, drafting a Conventional Commits description, and applying it via `jj describe`.
 
+The push check evaluates each destination separately. A bookmark that
+already exists on one remote can still publish changes to another.
+Use explicit remote and bookmark names for predictable results. The
+hook recognizes ordinary commands and simple glob patterns. It cannot
+reproduce arbitrary shell expansion or every command-line config override.
+
 Invoke `/describe` manually at any time to co-author a description mid-session.
 
 ### conventional-commits
