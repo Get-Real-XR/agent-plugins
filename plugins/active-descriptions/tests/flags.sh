@@ -105,7 +105,15 @@ denied() { says "$1" '"permissionDecision":"deny"' && says "$1" "$feature"; }
 check 'a push of an out-of-date change is refused' denied "$(push "$a" 'jj git push --bookmark feature')"
 check '...through cd and &&' denied "$(push "$t" "cd $a && jj git push -b feature")"
 check '...through -R and --bookmark=' denied "$(push "$t" "jj -R $a git push --bookmark=feature")"
-check '...and by default from the workspace' denied "$(push "$a" 'jj git push')"
+check 'an untracked bookmark stays local by default' [ -z "$(push "$a" 'jj git push')" ]
+check 'tracked omits the local bookmark' [ -z "$(push "$a" 'jj git push --tracked')" ]
+check 'a revision skips an untracked local bookmark' [ -z "$(push "$a" 'jj git push --revision @')" ]
+check 'a change push creates its own bookmark' denied "$(push "$a" 'jj git push --change @')"
+(cd "$a" && jj bookmark track feature@origin)
+check 'the tracked bookmark is checked by default' denied "$(push "$a" 'jj git push')"
+check 'tracked includes the new target' denied "$(push "$a" 'jj git push --tracked')"
+check 'a revision selects the tracked bookmark' denied "$(push "$a" 'jj git push --revision=@')"
+check 'a different revision excludes the target' [ -z "$(push "$a" 'jj git push --revision @-')" ]
 check 'a dry run passes' [ -z "$(push "$a" 'jj git push -b feature --dry-run')" ]
 check 'other commands pass' [ -z "$(push "$a" 'jj git fetch && git status')" ]
 (cd "$a" && "$hooks/ack.sh" "$feature" >/dev/null)
@@ -127,9 +135,10 @@ check 'each destination matters' denied "$(push "$a" 'jj git push --remote=backu
 check 'no remote option defaults to origin here' denied "$(push "$a" 'jj git push --bookmark feature')"
 (cd "$a" && jj config set --repo git.push backup)
 check 'the configured destination matters' [ -z "$(push "$a" 'jj git push --bookmark feature')" ]
-(cd "$a" && jj config set --repo git.push '["backup","origin"]')
+(cd "$a" && jj config set --repo git.push "['backup', 'origin',]")
 check 'a configured list checks both destinations' denied "$(push "$a" 'jj git push --bookmark feature')"
 
+check 'the configured list applies to implicit selection' denied "$(push "$a" 'jj git push')"
 check 'a remote glob includes origin' denied "$(push "$a" "jj git push --remote '*' --bookmark feature")"
 (cd "$a" && jj config set --repo revsets.git-push 'none()')
 check 'an empty default selection passes' [ -z "$(push "$a" 'jj git push')" ]

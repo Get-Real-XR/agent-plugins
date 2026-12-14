@@ -42,12 +42,15 @@ destinations() {
     [ -z "$name" ] || names+=("$name")
   done < <(jj --ignore-working-copy git remote list 2>/dev/null)
   if [ "$#" -eq 0 ]; then
-    configured=$(jj --ignore-working-copy config get git.push 2>/dev/null) || configured=
-    case "$configured" in
-      \[*) while read -r pattern; do set -- "$@" "$pattern"; done < <(jq -r '.[]' <<<"$configured") ;;
-      "") if [ "${#names[@]}" -eq 1 ]; then set -- "${names[0]}"; else set -- origin; fi ;;
-      *) set -- "$configured" ;;
-    esac
+    configured=$(jj --ignore-working-copy config list --template 'json(value)' git.push 2>/dev/null)
+    if [ -n "$configured" ]; then
+      while IFS= read -r pattern; do set -- "$@" "$pattern"; done \
+        < <(jq -r 'if type == "array" then .[] else . end' <<<"$configured")
+    elif [ "${#names[@]}" -eq 1 ]; then
+      set -- "${names[0]}"
+    else
+      set -- origin
+    fi
   fi
   for name in "${names[@]}"; do
     for pattern in "$@"; do
@@ -58,11 +61,22 @@ destinations() {
           # An unprefixed remote selector is also a glob.
           # shellcheck disable=SC2053
           [[ "$name" == ${pattern#glob:} ]] || continue ;;
-
       esac
       printf '%s\n' "$name"
       break
     done
+  done
+}
+
+# Only the local targets of refs tracked at this destination are eligible
+# for --tracked, --revision and the default selection. A remote target
+# alone points at the old commit, before the pending push.
+tracked_targets() {
+  local kind
+  for kind in bookmark tag; do
+    jj --ignore-working-copy "$kind" list --tracked --remote "exact:$1" \
+      --template 'if(!remote && normal_target && !synced, normal_target.commit_id() ++ "|")' \
+      2>/dev/null || return 1
   done
 }
 
@@ -100,6 +114,8 @@ while IFS= read -r segment; do
 
   remotes=()
   heads=()
+  revisions=()
+  tracked=false
   explicit=false
   dry_run=false
   while [ "$i" -lt ${#words[@]} ]; do
@@ -108,13 +124,16 @@ while IFS= read -r segment; do
     case "$word" in
       -b | --bookmark) heads+=("$(ref_revset bookmarks "$value")"); explicit=true; i=$((i + 2)) ;;
       --bookmark=*) heads+=("$(ref_revset bookmarks "${word#*=}")"); explicit=true; i=$((i + 1)) ;;
-      -r | --revisions | -c | --change) heads+=("($value)"); explicit=true; i=$((i + 2)) ;;
-      --revisions=* | --change=*) heads+=("(${word#*=})"); explicit=true; i=$((i + 1)) ;;
+      -r | --revision | --revisions) revisions+=("($value)"); explicit=true; i=$((i + 2)) ;;
+      --revision=* | --revisions=*) revisions+=("(${word#*=})"); explicit=true; i=$((i + 1)) ;;
+      -c | --change) heads+=("($value)"); explicit=true; i=$((i + 2)) ;;
+      --change=*) heads+=("(${word#*=})"); explicit=true; i=$((i + 1)) ;;
       --named) heads+=("(${value#*=})"); explicit=true; i=$((i + 2)) ;;
       --named=*) heads+=("(${word#*=*=})"); explicit=true; i=$((i + 1)) ;;
       -t | --tag) heads+=("$(ref_revset tags "$value")"); explicit=true; i=$((i + 2)) ;;
       --tag=*) heads+=("$(ref_revset tags "${word#*=}")"); explicit=true; i=$((i + 1)) ;;
-      --all | --tracked) heads+=("bookmarks() | tags()"); explicit=true; i=$((i + 1)) ;;
+      --tracked) tracked=true; explicit=true; i=$((i + 1)) ;;
+      --all) heads+=("bookmarks() | tags()"); explicit=true; i=$((i + 1)) ;;
       --deleted) explicit=true; i=$((i + 1)) ;;
       --dry-run) dry_run=true; i=$((i + 1)) ;;
       --remote) remotes+=("$value"); i=$((i + 2)) ;;
@@ -123,27 +142,35 @@ while IFS= read -r segment; do
     esac
   done
   $dry_run && continue
-  if $explicit && [ "${#heads[@]}" -eq 0 ]; then continue; fi
-  if $explicit; then
-    targets=$(IFS='|'; printf '%s' "${heads[*]}")
-  else
+  if ! $explicit; then
     # Let jj bind the remote parameter in the configured selection.
     selection=$(cd "$repo" && jj --ignore-working-copy config list \
       --include-defaults --template value revsets.git-push 2>/dev/null) || continue
   fi
-  # One union lets the reporter deduplicate changes across destinations.
+
   ranges=()
   while IFS= read -r remote; do
-    known="remote_bookmarks(remote=exact:\"$remote\") | remote_tags(remote=exact:\"$remote\")"
-    if ! $explicit; then
-      targets=$(cd "$repo" && jj --ignore-working-copy \
-        --config "revset-aliases.\"push_targets(remote)\"=$selection" \
-        log --no-graph --revisions "(bookmarks() | tags()) & push_targets(\"$remote\")" \
-        --template 'commit_id ++ "|"' 2>/dev/null) || continue
-      [ -n "$targets" ] || continue
-      targets=${targets%|}
+    targets=("${heads[@]}")
+    if ! $explicit || $tracked || [ "${#revisions[@]}" -gt 0 ]; then
+      refs=$(cd "$repo" && tracked_targets "$remote") || continue
+      if [ -n "$refs" ]; then
+        eligible="(${refs%|})"
+        if ! $explicit; then
+          selected=$(cd "$repo" && jj --ignore-working-copy \
+            --config "revset-aliases.\"push_targets(remote)\"=$selection" \
+            log --no-graph --revisions "$eligible & push_targets(\"$remote\")" \
+            --template 'commit_id ++ "|"' 2>/dev/null) || continue
+          [ -z "$selected" ] || targets+=("${selected%|}")
+        elif $tracked; then
+          targets+=("$eligible")
+        else
+          targets+=("$eligible & ($(IFS='|'; printf '%s' "${revisions[*]}"))")
+        fi
+      fi
     fi
-    ranges+=("(::($targets) ~ ::($known))")
+    [ "${#targets[@]}" -gt 0 ] || continue
+    known="remote_bookmarks(remote=exact:\"$remote\") | remote_tags(remote=exact:\"$remote\")"
+    ranges+=("(::($(IFS='|'; printf '%s' "${targets[*]}")) ~ ::($known))")
   done < <(cd "$repo" && destinations "${remotes[@]}")
   [ "${#ranges[@]}" -gt 0 ] || continue
   revset=$(IFS='|'; printf '(%s) ~ empty()' "${ranges[*]}")

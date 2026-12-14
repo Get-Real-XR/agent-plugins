@@ -35,11 +35,13 @@ Keeps your jj change descriptions in sync with your actual changes.
 
 Flags out-of-date descriptions without stopping anyone, and refuses to push them. When a turn ends with changes the agent edited whose diff has moved on since they were described, the user sees one line and the agent gets a note at the start of its next turn, to describe them when the work reaches a stopping point. A set of flagged changes is noted once. `jj git push` is refused while a change it would publish has an out-of-date description; jj itself already refuses changes with none. An earlier version blocked the end of every turn instead, which had agents rewriting descriptions of work in progress and stopped them over other sessions' changes.
 
-Only workspaces the agent edited files in count (with Edit, Write or NotebookEdit; edits made only through Bash do not), wherever its shell has wandered since: a `/fork` or another session sharing a workspace is not flagged for changes it never touched, an agent whose shell drifts into another agent's workspace is not flagged for that agent's change, and a main session also answers for its subagents' edits. The push check needs no such record, so it also covers Codex (see below). `plugins/active-descriptions/tests/flags.sh` checks these cases. When the agent detects drift, it runs `/describe` — reading the diff and conversation history, drafting a Conventional Commits description, and applying it via `jj describe`.
+Only workspaces the agent edited files in count (with Edit, Write or NotebookEdit; edits made only through Bash do not), wherever its shell has wandered since: a `/fork` or another session sharing a workspace is not flagged for changes it never touched, an agent whose shell drifts into another agent's workspace is not flagged for that agent's change, and a main session also answers for its subagents' edits. The push check needs no such record, so it also covers Codex (see below). `plugins/active-descriptions/tests/flags.sh` checks these cases. When the agent detects drift, it runs `/describe` to read the diff and conversation history, draft a Conventional Commits description, and apply it with `jj describe`.
 
 The push check evaluates each destination separately. A bookmark that
 already exists on one remote can still publish changes to another.
-Use explicit remote and bookmark names for predictable results. The
+Default and revision-based pushes consider tracked targets. An explicit
+bookmark can publish a new target. Use explicit remote and bookmark
+names for predictable results. The
 hook recognizes ordinary commands and simple glob patterns. It cannot
 reproduce arbitrary shell expansion or every command-line config override.
 
@@ -53,7 +55,7 @@ Formats all change descriptions to the [Conventional Commits](https://www.conven
 |---|---|
 | **Install** | `claude plugin install conventional-commits@agent-plugins` |
 | **Skill** | agent context (loaded automatically) |
-| **Requires** | — |
+| **Requires** | None |
 
 Every description the agent writes follows the `type[scope][!]: description` structure. Works standalone or as the formatting layer for `/describe`.
 
@@ -106,7 +108,7 @@ Makes the default jj workspace (`default@`) read-only for agents, so parallel ag
 | **Install** | `claude plugin install jj-workspace-guard@agent-plugins` |
 | **Requires** | jj, Rust toolchain (cargo) |
 
-A `PreToolUse` hook blocks `Edit`, `Write` and `NotebookEdit` on files inside `default@`, and Bash commands run there unless every command in them is on a read-only allowlist (`ls`, `rg`, `jq`, `jj log`, `git diff`, `gh pr view`, …). The bash is parsed, so pipes, loops, substitutions and redirects are checked piece by piece, and a leading `cd` into another workspace is followed. The block message tells the agent to create its own workspace with `jj workspace add`, `cd` into it, and work there, where nothing is restricted. It suggests the folder jj-worktree-compat uses (`JJ_WORKTREE_COMPAT_DIR`, default `.claude/worktrees`), summarizes what is allowed, and points to the full list in [`plugins/jj-workspace-guard/ALLOWLIST.md`](plugins/jj-workspace-guard/ALLOWLIST.md), which `jj-workspace-guard allowlist` also prints and a test keeps current.
+A `PreToolUse` hook blocks `Edit`, `Write` and `NotebookEdit` on files inside `default@`, and Bash commands run there unless every command in them is on a read-only allowlist (`ls`, `rg`, `jq`, `jj log`, `git diff`, `gh pr view`). The bash is parsed, so pipes, loops, substitutions and redirects are checked piece by piece, and a leading `cd` into another workspace is followed. The block message tells the agent to create its own workspace with `jj workspace add`, `cd` into it, and work there, where nothing is restricted. It suggests the folder jj-worktree-compat uses (`JJ_WORKTREE_COMPAT_DIR`, default `.claude/worktrees`), summarizes what is allowed, and points to the full list in [`plugins/jj-workspace-guard/ALLOWLIST.md`](plugins/jj-workspace-guard/ALLOWLIST.md), which `jj-workspace-guard allowlist` also prints and a test keeps current.
 
 It guards against mistakes, not adversaries: once an agent's shell is in another workspace, the guard does not inspect what its commands touch.
 
@@ -153,9 +155,9 @@ The same file can run active-descriptions' push check, which refuses a `jj git p
 | Plugin | jj | Rust toolchain |
 |---|---|---|
 | active-descriptions | required | required |
-| conventional-commits | — | — |
-| jj-tutor | required | — |
-| jj-worktree-compat | required | — |
+| conventional-commits | - | - |
+| jj-tutor | required | - |
+| jj-worktree-compat | required | - |
 | jj-workspace-guard | required | required |
 
 active-descriptions and jj-workspace-guard are Rust. Each installed version builds its binary once, the first time a session needs it, into a cargo target folder shared by all versions (`$XDG_CACHE_HOME/agent-plugins/target`, by default `~/.cache/agent-plugins/target`), and copies it to the plugin's `bin/`; hooks run that binary directly. A new version recompiles only the plugin crate and whatever dependencies changed.
