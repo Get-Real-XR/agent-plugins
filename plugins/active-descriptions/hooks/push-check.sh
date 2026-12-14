@@ -7,10 +7,8 @@
 # unlike the end of a turn, the work is done by then.
 #
 # The command is split at `&&`, `||`, `;`, `|` and newlines, following `cd`.
-# For each `jj git push`, the changes it publishes are the ancestors of the
-# bookmarks or revisions it names (jj's default: bookmarks between the
-# remote and @) that no remote bookmark contains. Anything the hook cannot
-# work out, such as a revset jj rejects, lets the push through.
+# Check each destination separately. A change on one remote can still be
+# new to another. This hook is advisory when it cannot parse a command.
 
 source "$(dirname "$0")/plugin-bin.sh"
 
@@ -23,15 +21,49 @@ dir=$(jq -r '.cwd // ""' <<<"$input")
 resolve() { # path relative to $dir
   case "$1" in
     /*) printf '%s' "$1" ;;
-    "~" | "~/"*) printf '%s' "$HOME${1#\~}" ;;
+    \~ | \~/*) printf '%s' "$HOME${1#\~}" ;;
     *) printf '%s' "$dir/$1" ;;
   esac
 }
-bookmark_revset() {
-  case "$1" in
-    *:*) printf 'bookmarks(%s)' "${1%%:*}:\"${1#*:}\"" ;;
-    *) printf 'bookmarks(exact:"%s")' "$1" ;;
+ref_revset() {
+  case "$2" in
+    *:*) printf '%s(%s)' "$1" "${2%%:*}:\"${2#*:}\"" ;;
+    *) printf '%s("%s")' "$1" "$2" ;;
   esac
+}
+
+# Resolve plain names and glob patterns against the configured remotes.
+# Keep URLs out of the hook's output. A plain push uses git.push, the sole
+# remote, or origin when there are several.
+destinations() {
+  local configured pattern name
+  local -a names=()
+  while read -r name _; do
+    [ -z "$name" ] || names+=("$name")
+  done < <(jj --ignore-working-copy git remote list 2>/dev/null)
+  if [ "$#" -eq 0 ]; then
+    configured=$(jj --ignore-working-copy config get git.push 2>/dev/null) || configured=
+    case "$configured" in
+      \[*) while read -r pattern; do set -- "$@" "$pattern"; done < <(jq -r '.[]' <<<"$configured") ;;
+      "") if [ "${#names[@]}" -eq 1 ]; then set -- "${names[0]}"; else set -- origin; fi ;;
+      *) set -- "$configured" ;;
+    esac
+  fi
+  for name in "${names[@]}"; do
+    for pattern in "$@"; do
+      case "$pattern" in
+        exact:*) [ "$name" = "${pattern#exact:}" ] || continue ;;
+        substring:*) [[ "$name" == *"${pattern#substring:}"* ]] || continue ;;
+        *)
+          # An unprefixed remote selector is also a glob.
+          # shellcheck disable=SC2053
+          [[ "$name" == ${pattern#glob:} ]] || continue ;;
+
+      esac
+      printf '%s\n' "$name"
+      break
+    done
+  done
 }
 
 bin=""
@@ -66,6 +98,7 @@ while IFS= read -r segment; do
   [ "${words[i]:-}" = git ] && [ "${words[i + 1]:-}" = push ] || continue
   i=$((i + 2))
 
+  remotes=()
   heads=()
   explicit=false
   dry_run=false
@@ -73,24 +106,47 @@ while IFS= read -r segment; do
     word=${words[i]}
     value=${words[i + 1]:-}
     case "$word" in
-      -b | --bookmark) heads+=("$(bookmark_revset "$value")"); explicit=true; i=$((i + 2)) ;;
-      --bookmark=*) heads+=("$(bookmark_revset "${word#*=}")"); explicit=true; i=$((i + 1)) ;;
+      -b | --bookmark) heads+=("$(ref_revset bookmarks "$value")"); explicit=true; i=$((i + 2)) ;;
+      --bookmark=*) heads+=("$(ref_revset bookmarks "${word#*=}")"); explicit=true; i=$((i + 1)) ;;
       -r | --revisions | -c | --change) heads+=("($value)"); explicit=true; i=$((i + 2)) ;;
       --revisions=* | --change=*) heads+=("(${word#*=})"); explicit=true; i=$((i + 1)) ;;
       --named) heads+=("(${value#*=})"); explicit=true; i=$((i + 2)) ;;
       --named=*) heads+=("(${word#*=*=})"); explicit=true; i=$((i + 1)) ;;
-      --all | --tracked) heads+=("bookmarks()"); explicit=true; i=$((i + 1)) ;;
+      -t | --tag) heads+=("$(ref_revset tags "$value")"); explicit=true; i=$((i + 2)) ;;
+      --tag=*) heads+=("$(ref_revset tags "${word#*=}")"); explicit=true; i=$((i + 1)) ;;
+      --all | --tracked) heads+=("bookmarks() | tags()"); explicit=true; i=$((i + 1)) ;;
       --deleted) explicit=true; i=$((i + 1)) ;;
       --dry-run) dry_run=true; i=$((i + 1)) ;;
-      --remote) i=$((i + 2)) ;;
+      --remote) remotes+=("$value"); i=$((i + 2)) ;;
+      --remote=*) remotes+=("${word#*=}"); i=$((i + 1)) ;;
       *) i=$((i + 1)) ;;
     esac
   done
   $dry_run && continue
-  $explicit || heads=("bookmarks() & (remote_bookmarks()..@)")
-  [ ${#heads[@]} -gt 0 ] || continue
-
-  revset=$(IFS='|'; printf '((::(%s)) ~ ::remote_bookmarks()) ~ empty()' "${heads[*]}")
+  if $explicit && [ "${#heads[@]}" -eq 0 ]; then continue; fi
+  if $explicit; then
+    targets=$(IFS='|'; printf '%s' "${heads[*]}")
+  else
+    # Let jj bind the remote parameter in the configured selection.
+    selection=$(cd "$repo" && jj --ignore-working-copy config list \
+      --include-defaults --template value revsets.git-push 2>/dev/null) || continue
+  fi
+  # One union lets the reporter deduplicate changes across destinations.
+  ranges=()
+  while IFS= read -r remote; do
+    known="remote_bookmarks(remote=exact:\"$remote\") | remote_tags(remote=exact:\"$remote\")"
+    if ! $explicit; then
+      targets=$(cd "$repo" && jj --ignore-working-copy \
+        --config "revset-aliases.\"push_targets(remote)\"=$selection" \
+        log --no-graph --revisions "(bookmarks() | tags()) & push_targets(\"$remote\")" \
+        --template 'commit_id ++ "|"' 2>/dev/null) || continue
+      [ -n "$targets" ] || continue
+      targets=${targets%|}
+    fi
+    ranges+=("(::($targets) ~ ::($known))")
+  done < <(cd "$repo" && destinations "${remotes[@]}")
+  [ "${#ranges[@]}" -gt 0 ] || continue
+  revset=$(IFS='|'; printf '(%s) ~ empty()' "${ranges[*]}")
   [ -n "$bin" ] || bin=$(plugin_bin jj-stale-descriptions) || exit 0
   found=$(cd "$repo" 2>/dev/null && "$bin" "$revset" 2>/dev/null) || continue
   [ -n "$found" ] && reason="${reason:+$reason$nl}$found"

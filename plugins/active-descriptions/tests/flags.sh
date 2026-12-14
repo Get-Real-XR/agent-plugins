@@ -116,4 +116,23 @@ check '...until its diff changes again' denied "$(push "$a" 'jj git push --bookm
 (cd "$a" && jj describe -m 'feature: done' >/dev/null 2>&1)
 check 'a described change passes' [ -z "$(push "$a" 'jj git push --bookmark feature')" ]
 
+# Give a second local remote the stale change. The first still lacks it.
+printf 'local edit\n' >>"$a/feature.txt"
+(cd "$a" && jj status >/dev/null && jj git remote add backup "$repo" &&
+  jj git fetch --remote backup --branch feature &&
+  jj log --revisions 'feature & remote_bookmarks(remote="backup")' --no-graph --template change_id | grep -q "$feature")
+check 'a copy elsewhere does not exempt a push to origin' denied "$(push "$a" 'jj git push --remote origin --bookmark feature')"
+check 'a repeated push to backup has no new changes' [ -z "$(push "$a" 'jj git push --remote=backup --bookmark feature')" ]
+check 'each destination matters' denied "$(push "$a" 'jj git push --remote=backup --remote=origin --bookmark=feature')"
+check 'no remote option defaults to origin here' denied "$(push "$a" 'jj git push --bookmark feature')"
+(cd "$a" && jj config set --repo git.push backup)
+check 'the configured destination matters' [ -z "$(push "$a" 'jj git push --bookmark feature')" ]
+(cd "$a" && jj config set --repo git.push '["backup","origin"]')
+check 'a configured list checks both destinations' denied "$(push "$a" 'jj git push --bookmark feature')"
+
+check 'a remote glob includes origin' denied "$(push "$a" "jj git push --remote '*' --bookmark feature")"
+(cd "$a" && jj config set --repo revsets.git-push 'none()')
+check 'an empty default selection passes' [ -z "$(push "$a" 'jj git push')" ]
+check 'a named bookmark overrides the default selection' denied "$(push "$a" 'jj git push --bookmark feature')"
+
 exit "$failed"
